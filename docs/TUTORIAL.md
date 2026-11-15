@@ -1,6 +1,6 @@
 # 画像制作を一周する
 
-制作プロジェクトのルートは `AGENTS.md / .agents / output / styles / .stylefork` の5項目。キット本体とComfyUIは共通のツール置き場へ分離できる。初期化後はプロジェクト内から `python .agents/stylefork.py ...` を使える。詳しくは [PROJECT_LAYOUT.md](PROJECT_LAYOUT.md) を参照。
+制作プロジェクトのルートは `AGENTS.md / .gitignore / .agents / output / styles / .stylefork`（およびGit管理用の `.git`）。キット本体とComfyUIは共通のツール置き場へ分離できる。初期化後はプロジェクト内から `python .agents/stylefork.py ...` を使える。詳しくは [PROJECT_LAYOUT.md](PROJECT_LAYOUT.md) を参照。
 
 ## 1. 作業場所を決める
 

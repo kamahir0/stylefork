@@ -58,6 +58,7 @@ Project instructions (`AGENTS.md`) and `.agents/skills/stylefork-project/SKILL.m
 ```text
 my-art/
   AGENTS.md       # project-bound instructions
+  .gitignore      # ignores images/caches/logs; keeps text & JSON trackable
   .agents/        # launcher and project skill
   output/         # images only, grouped by concept/turn
   styles/         # immutable reusable style records

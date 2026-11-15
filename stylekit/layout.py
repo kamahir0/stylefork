@@ -12,7 +12,7 @@ def paths(root):
 
 def scaffold(root,config):
     root=Path(root);agents=root/'.agents';agents.mkdir(parents=True,exist_ok=True)
-    import os
+    import os, subprocess
     if os.name=='nt':
         import ctypes
         state=root/'.stylefork'
@@ -20,6 +20,11 @@ def scaffold(root,config):
         if attributes!=-1:ctypes.windll.kernel32.SetFileAttributesW(str(state),attributes|2)
     text=PROJECT_GUIDE
     if not (root/'AGENTS.md').exists():atomic_write_text(root/'AGENTS.md',text)
+    if not (root/'.gitignore').exists():atomic_write_text(root/'.gitignore',PROJECT_GITIGNORE)
+    if not (root/'.git').exists():
+        kwargs={'creationflags':getattr(subprocess,'CREATE_NO_WINDOW',0)} if os.name=='nt' else {}
+        try:subprocess.run(['git','init','-q'],cwd=root,check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**kwargs)
+        except OSError:pass
     helper='''"""Project-bound launcher. The shared kit and ComfyUI live outside this project."""
 import json, sys
 from pathlib import Path
@@ -50,4 +55,57 @@ Keep images in `output/<concept>/<turn>/`, immutable saved styles in `styles/`, 
 Always format the review URL returned by `review create` as a clickable Markdown link (`[画像レビューを開く (<review_id>)](http://127.0.0.1:8767/reviews?review=<review_id>)`) — never wrap the URL in backticks. Right after `review create`, start `python .agents/stylefork.py review wait --id <review_id>` as a background task (`WaitMsBeforeAsync: 500`, `IsDaemon: false`) before ending the turn so the session automatically resumes when the user clicks "評価を確定". After reading submitted feedback, analyze and report findings/proposals and wait for user instructions by default; only start generating the next batch immediately if the user explicitly requested next generation in the review notes or chat.
 
 Do not use global active-session state or create legacy research/evidence bookkeeping. Fresh projects need no migration records. The kit does not rely on `.agents/rules/` for Codex instructions.
+"""
+
+PROJECT_GITIGNORE = """# Images and media (keep text/JSON recipes, provenance, and notes tracked)
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.bmp
+*.tiff
+*.tif
+*.avif
+*.ico
+*.psd
+*.clip
+*.kra
+*.ora
+*.mp4
+*.webm
+*.mov
+.stylefork/objects/
+.stylefork/references/
+*.bin
+
+# Model weights
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
+
+# Runtime locks, logs, PIDs, and temporary files
+.stylefork/locks/
+.stylefork/.style-lock/
+.stylefork/logs/
+.stylefork/reviews/watcher.pid
+**/.lock/
+*.log
+*.pid
+*.tmp
+
+# Python and environment caches
+__pycache__/
+*.py[cod]
+.venv*/
+.env
+.env.*
+!.env.example
+
+# OS / editor metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
 """

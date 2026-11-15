@@ -14,7 +14,9 @@ class LayoutTests(unittest.TestCase):
     def test_fresh_project_has_five_root_entries_and_hidden_workflows(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);w=Workspace(root);w.init()
-            self.assertEqual({p.name for p in root.iterdir()}, {'AGENTS.md','.agents','styles','output','.stylefork'})
+            entries={p.name for p in root.iterdir()}
+            self.assertTrue({'AGENTS.md','.gitignore','.agents','styles','output','.stylefork'}.issubset(entries))
+            self.assertLessEqual(entries - {'.git'}, {'AGENTS.md','.gitignore','.agents','styles','output','.stylefork'})
             self.assertFalse((root/'.agents/rules').exists())
             self.assertEqual({p.name for p in w.data.iterdir()},{'config.json'})
             skill=(root/'.agents/skills/stylefork-project/SKILL.md').read_text(encoding='utf-8')
@@ -34,16 +36,24 @@ class LayoutTests(unittest.TestCase):
             run=w.record_run(session['session_id'],turn['turn_id'],[source])
             self.assertTrue(run['workflow_path'].startswith('.stylefork/workflows/'))
             self.assertEqual(len(list((root/turn['output_dir']).glob('*.json'))),0)
+            if (root/'.git').is_dir():
+                status=subprocess.run(['git','status','--porcelain','-uall'],cwd=root,capture_output=True,text=True,encoding='utf-8',check=True).stdout
+                self.assertIn('AGENTS.md',status)
+                self.assertIn('styles/base.json',status)
+                self.assertIn('.stylefork/config.json',status)
+                self.assertNotIn('.png',status)
 
     def test_init_preserves_project_instructions_and_skills(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);w=Workspace(root);w.init()
-            guide=root/'AGENTS.md';skill=root/'.agents/skills/stylefork-project/SKILL.md'
+            guide=root/'AGENTS.md';skill=root/'.agents/skills/stylefork-project/SKILL.md';ignore=root/'.gitignore'
             guide.write_text('Custom project instructions',encoding='utf-8')
             skill.write_text('Custom skill',encoding='utf-8')
+            ignore.write_text('Custom gitignore\n',encoding='utf-8')
             w.init()
             self.assertEqual(guide.read_text(encoding='utf-8'),'Custom project instructions')
             self.assertEqual(skill.read_text(encoding='utf-8'),'Custom skill')
+            self.assertEqual(ignore.read_text(encoding='utf-8'),'Custom gitignore\n')
 
     def test_migrate_preserves_style_bytes_images_history_and_review_ids(self):
         with tempfile.TemporaryDirectory() as directory:

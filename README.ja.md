@@ -25,7 +25,7 @@ AIエージェントと画像を作り、比較して評価し、気に入った
 
 ## はじめる
 
-制作プロジェクトのルートは **AGENTS.md・.agents・output・styles・.stylefork** に揃えます。画像はoutput、絵柄はstylesへ、ワークフローや評価などは隠し管理フォルダへ保存します。キット本体とComfyUIはプロジェクト外で共有できます。[ディレクトリ構造](docs/PROJECT_LAYOUT.md)を参照してください。
+制作プロジェクトのルートは **AGENTS.md・.gitignore・.agents・output・styles・.stylefork**（および `git init` による `.git`）に揃えます。画像はoutput、絵柄はstylesへ、ワークフローや評価などは隠し管理フォルダへ保存し、既定の `.gitignore` で画像や一時ログを除外しつつテキスト・JSON設定はGit管理できるようにします。キット本体とComfyUIはプロジェクト外で共有できます。[ディレクトリ構造](docs/PROJECT_LAYOUT.md)を参照してください。
 
 Python 3.10以降とブラウザーがあれば、UIを起動できます。npmやPythonの追加ランタイムパッケージは不要です。
 
