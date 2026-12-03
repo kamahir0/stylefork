@@ -1604,3 +1604,51 @@ pre {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* One review layout adapts to the available space, including portable exports. */
+.compare-toggle { display: none; }
+#handoff-text { margin: 8px 0; min-height: 100px; width: 100%; }
+#download-feedback { margin-top: 8px; }
+
+@media (max-width: 900px) {
+  .review-page header {
+    height: auto; min-height: 60px; padding: 8px 12px; gap: 6px;
+    flex-wrap: wrap; position: static;
+  }
+  .review-page .header-actions { flex-wrap: wrap; gap: 6px; max-width: 100%; min-width: 0; }
+  .review-page #toast { max-width: calc(100vw - 32px); }
+  .review-page .header-actions button, #workspace .compare-toggle,
+  #workspace .toolbar button, #workspace .image-tools button,
+  #workspace .verdicts button { min-height: 44px; }
+  #workspace { display: block; height: auto; overflow: visible; }
+  #workspace .rail { border-right: 0; border-bottom: 1px solid var(--line); }
+  #workspace #cards { display: flex; overflow-x: auto; gap: 8px; padding: 4px; }
+  #workspace #cards .card { flex: 0 0 92px; min-width: 0; }
+  #workspace #cards .card img { height: 52px; }
+  #workspace #cards .caption, #workspace #cards .status { font-size: 10px; }
+  #workspace #cards .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #workspace .canvas { height: clamp(340px, 65dvh, 650px); grid-template-rows: auto minmax(0, 1fr); }
+  #workspace .canvas-help { display: none; }
+  #workspace .toolbar { padding: 6px 10px; gap: 4px 8px; }
+  #workspace .toolbar-compare { max-width: 100%; flex-wrap: wrap; }
+  #workspace .toolbar-compare select, #focus-compare { max-width: min(190px, 47vw); }
+  #workspace #sync-compare-wrap { display: none; }
+  #workspace .image-tools { padding: 3px 6px; gap: 3px; }
+  #workspace .image-tools > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #workspace .image-tools button { padding-inline: 7px; }
+  #workspace .feedback { border-left: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  #workspace .verdicts kbd, #focus-verdicts kbd { display: none; }
+
+  #panes, #panes:has(#right-pane:not([hidden])), #focus-panes,
+  #focus-panes:has(#focus-right-stage:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  #panes > .pane, #focus-panes > .stage { grid-area: 1 / 1; }
+  #panes[data-side="b"] > #left-pane, #panes:not([data-side="b"]) > #right-pane,
+  #focus-panes[data-side="b"] > #focus-stage, #focus-panes:not([data-side="b"]) > #focus-right-stage { visibility: hidden; }
+  .compare-toggle { display: inline-flex; align-items: center; }
+  .review-page .stage { touch-action: pan-x pan-y pinch-zoom; }
+  #focus-view .focus-chrome { left: 6px; right: 6px; padding: 6px; }
+  #focus-view .focus-top, #focus-view .focus-controls,
+  #focus-view .focus-title-group, #focus-view .focus-navigation { flex-wrap: wrap; }
+  #focus-view .focus-note { min-width: min(170px, 45vw); }
+  #focus-view .focus-chrome button { min-height: 36px; }
+}

@@ -50,6 +50,11 @@ def main(argv=None):
     rc=review.add_parser('create');rc.add_argument('--turn',default=None);rc.add_argument('--experiment',nargs='*',default=[]);rc.add_argument('--reference',nargs='*',default=[]);rc.add_argument('--title',default='画像レビュー');rc.add_argument('--labels',nargs='*',default=None,help='JSON file path, inline JSON object/list, or positional label strings')
     rs=review.add_parser('show');rs.add_argument('--id',required=True);rs.add_argument('--feedback',action='store_true')
     rw=review.add_parser('wait',help='Wait for review submission (also serves UI on --port if not running)');rw.add_argument('--id',required=True);rw.add_argument('--since-revision',type=int,default=None);rw.add_argument('--timeout',type=float,default=86400);rw.add_argument('--port',type=int,default=8767)
+    rx=review.add_parser('export',help='Write one offline HTML review (no server required)')
+    rx.add_argument('--id',required=True);rx.add_argument('--out',type=Path,required=True)
+    rx.add_argument('--image-mode',choices=('auto','original'),default='auto',help='Try same-size JPEG when Pillow is available, or keep all originals')
+    ri=review.add_parser('import-feedback',help='Submit feedback from portable-review JSON or copied handoff text')
+    ri.add_argument('--file',required=True,help='UTF-8 feedback file, or - to read stdin')
     sub.add_parser('doctor')
     args=p.parse_args(argv);w=Workspace(args.workspace)
     if args.cmd=='init':
@@ -93,6 +98,14 @@ def main(argv=None):
         if args.review_cmd=='show':
             result=reviews.get(args.id)
             if args.feedback:result=result['submitted']
+        elif args.review_cmd=='export':
+            from .portable_review import export_review
+            result=export_review(reviews,args.id,args.out,args.image_mode)
+        elif args.review_cmd=='import-feedback':
+            import sys
+            from .portable_review import import_feedback
+            content=sys.stdin.buffer.read().decode('utf-8-sig') if args.file=='-' else Path(args.file).read_text(encoding='utf-8-sig')
+            result=import_feedback(reviews,content)
         elif args.review_cmd=='wait':
             result=reviews.wait(args.id,since_revision=args.since_revision,timeout=args.timeout,serve_port=args.port)
         else:
