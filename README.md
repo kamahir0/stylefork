@@ -81,30 +81,6 @@ This is an initial release. Recipe provenance improves reproducibility but does 
 
 Inspired by the human/agent collaboration approach of [Charakuru](https://github.com/nanocle/Charakuru). This is an independent project; no Charakuru code or assets are included.
 
-## Portable reviews (phone or another PC)
-
-From the creation project's root:
-
-```console
-python .agents/stylefork.py review export --id <review-id> --out <new-file.html>
-python .agents/stylefork.py review import-feedback --file <feedback.json>
-```
-
-Keep the HTML outside source control: it contains the actual review images and the
-draft. Open the file in a browser with scripts enabled. It uses the same review
-screen as the local app: wide windows compare side by side, while narrow windows
-toggle A/B at the same zoom and position. Use **評価を確定** to prepare a handoff,
-then copy the text or save the feedback JSON. Import it on the original PC to
-submit it; the HTML never sends data back by itself. If the review changed since
-export, export a fresh copy before importing.
-
-Export never resizes or modifies originals. With optional Pillow available,
-eligible RGB PNGs are encoded at the same dimensions in JPEG quality 95 (4:4:4)
-only when at least 10% smaller and within conservative pixel-difference bounds.
-Those checks do not guarantee perceptual equivalence. Use `--image-mode original`
-for pixel-critical work or exact source bytes. Without Pillow the original
-formats are used.
-
 ## License
 
 [MIT](LICENSE). Models, LoRAs, generated images and external services have their own applicable terms and are not included in the kit.

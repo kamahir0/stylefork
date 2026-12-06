@@ -16,26 +16,7 @@ const savedCenter = {
   focus: {rx: 0.5, ry: 0.5},
   'focus-right': {rx: 0.5, ry: 0.5}
 };
-const portable = window.styleforkPortable;
-const reviewId = portable?.reviewId ?? new URLSearchParams(location.search).get('review');
-const compact = matchMedia('(max-width: 900px)');
-
-function setComparisonSide(sideB, focus = false, sync = true) {
-  const container = $(focus ? 'focus-panes' : 'panes');
-  const button = $(focus ? 'focus-compare-toggle' : 'compare-toggle');
-  const before = container.dataset.side === 'b';
-  if (sync && before !== sideB) {
-    const main = focus ? 'focus' : 'left';
-    const other = focus ? 'focus-right' : 'right';
-    const source = before ? other : main;
-    const target = before ? main : other;
-    savedCenter[target] = getStageCenter($(source + '-stage'));
-    applySingleZoom(target, scales[source], null, true);
-  }
-  container.dataset.side = sideB ? 'b' : 'a';
-  button.textContent = sideB ? 'B → A' : 'A → B';
-  button.setAttribute('aria-pressed', String(sideB));
-}
+const reviewId = new URLSearchParams(location.search).get('review');
 
 const themeIcons = {
   auto: '<svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>自動</span>',
@@ -55,8 +36,7 @@ function initTheme() {
     }
     btn.innerHTML = themeIcons[mode] || themeIcons.auto;
   };
-  let currentMode = 'auto';
-  try { currentMode = localStorage.getItem('stylefork-theme') || 'auto'; } catch (_) {}
+  let currentMode = localStorage.getItem('stylefork-theme') || 'auto';
   apply(currentMode);
   btn.onclick = () => {
     const order = ['auto', 'dark', 'light'];
@@ -91,7 +71,6 @@ function fail(e) {
 }
 
 async function api(path, data) {
-  if (portable) return portable.api(path, data);
   const response = await fetch(path, data === undefined ? {} : {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -103,7 +82,7 @@ async function api(path, data) {
 }
 
 const numberText = item => '#' + String(item.number).padStart(2, '0');
-const imageUrl = item => portable ? item.src : `/image?review=${encodeURIComponent(reviewId)}&number=${item.number}`;
+const imageUrl = item => `/image?review=${encodeURIComponent(reviewId)}&number=${item.number}`;
 function rating(item) { return draft.ratings[String(item.number)] || {verdict: '', note: ''}; }
 
 function hasUnsubmittedChanges() {
@@ -143,8 +122,7 @@ function persist(submit = false) {
     savedGeneration = sentGeneration;
     review.submitted = result.submitted;
     if (generation === savedGeneration) {
-      if (portable) portable.status(setSaveStatus, submit);
-      else setSaveStatus(submit ? '評価を確定しました' : '下書き保存済み', 'saved');
+      setSaveStatus(submit ? '評価を確定しました' : '下書き保存済み', 'saved');
       if (submit) showToast('評価を確定しました');
     } else {
       setSaveStatus('保存待ち…', 'dirty');
@@ -256,7 +234,7 @@ function applyStageCenter(stage, center) {
 }
 
 function syncScrollPosition(sourceSide, targetSide) {
-  if (syncingScroll || !(compact.matches || $('sync-compare')?.checked)) return;
+  if (syncingScroll || !$('sync-compare')?.checked) return;
   const src = $(sourceSide + '-stage');
   const dst = $(targetSide + '-stage');
   if (!src || !dst || dst.hidden || dst.closest('[hidden]')) return;
@@ -309,9 +287,9 @@ function select(index) {
   triggerImageTransition($('left-image'));
   $('image-note').value = r.note;
   if ($('focus-note')) $('focus-note').value = r.note;
-  $('filename').textContent = item.path || '';
+  $('filename').textContent = item.path;
   $('hypothesis').textContent = item.hypothesis || '（生成条件の記録なし）';
-  $('fork-image').hidden = Boolean(portable) || !(item.run_id && item.session_id);
+  $('fork-image').hidden = !(item.run_id && item.session_id);
   renderCards();
   renderVerdicts();
   preloadAdjacent();
@@ -445,10 +423,6 @@ function renderReceipt() {
     return;
   }
   const dirtyAfterSubmit = hasUnsubmittedChanges();
-  if (portable) {
-    portable.receipt(submitted, dirtyAfterSubmit);
-    return;
-  }
   $('receipt').classList.toggle('dirty', dirtyAfterSubmit);
   if (dirtyAfterSubmit) {
     $('receipt-text').textContent = `⚠ 確定後に未反映の編集があります。もう一度「評価を確定」を押すと AI 用ファイルに反映されます。（前回確定：${new Date(submitted.submitted_at).toLocaleString('ja-JP')}）`;
@@ -522,12 +496,11 @@ function applySingleZoom(side, zoom, focal = null, useSavedCenter = false) {
 
 function setZoom(side, zoom, focal = null, useSavedCenter = false, skipSync = false) {
   applySingleZoom(side, zoom, focal, useSavedCenter);
-  if ((side === 'focus' || side === 'focus-right') && !$('focus-right-stage').hidden) {
-    const pair = side === 'focus' ? 'focus-right' : 'focus';
-    savedCenter[pair] = {...savedCenter[side]};
-    applySingleZoom(pair, scales[side], null, true);
+  if (side === 'focus' && !$('focus-right-stage').hidden) {
+    savedCenter['focus-right'] = {...savedCenter.focus};
+    applySingleZoom('focus-right', scales.focus, null, true);
   }
-  if (!skipSync && (compact.matches || $('sync-compare')?.checked) && !$('right-pane').hidden) {
+  if (!skipSync && $('sync-compare')?.checked && !$('right-pane').hidden) {
     if (side === 'left') {
       savedCenter.right = {...savedCenter.left};
       applySingleZoom('right', scales.left, null, true);
@@ -542,11 +515,6 @@ function setCompare(value) {
   $('compare').value = value;
   if ($('focus-compare')) $('focus-compare').value = value;
   const item = review.items.find(i => String(i.number) === value);
-  if (!item) {
-    setComparisonSide(false, false, false);
-    setComparisonSide(false, true, false);
-  }
-  $('compare-toggle').hidden = $('focus-compare-toggle').hidden = !item;
   $('right-pane').hidden = !item;
   if ($('sync-compare-wrap')) $('sync-compare-wrap').hidden = !item;
   if ($('focus-right-stage')) $('focus-right-stage').hidden = !item;
@@ -559,7 +527,7 @@ function setCompare(value) {
       $('focus-right-image').src = imageUrl(item);
       $('focus-right-image').alt = item.label;
     }
-    const targetZoom = (compact.matches || $('sync-compare')?.checked) ? scales.left : 'fit';
+    const targetZoom = $('sync-compare')?.checked ? scales.left : 'fit';
     savedCenter.right = {...savedCenter.left};
     setZoom('right', targetZoom, null, true, true);
     if (focused) {
@@ -676,24 +644,8 @@ function bind() {
     };
   }
 
-  $('compare-toggle').onclick = () => setComparisonSide($('panes').dataset.side !== 'b');
-  $('focus-compare-toggle').onclick = () => {
-    setComparisonSide($('focus-panes').dataset.side !== 'b', true);
-    showChrome();
-  };
-  compact.addEventListener('change', () => {
-    if (compact.matches && !$('right-pane').hidden) {
-      savedCenter.right = {...savedCenter.left};
-      applySingleZoom('right', scales.left, null, true);
-    }
-  });
-
   document.querySelectorAll('[data-zoom]').forEach(b => {
-    b.onclick = () => {
-      const side = b.dataset.view === 'focus' && compact.matches && $('focus-panes').dataset.side === 'b'
-        ? 'focus-right' : b.dataset.view;
-      setZoom(side, isNaN(Number(b.dataset.zoom)) ? b.dataset.zoom : Number(b.dataset.zoom));
-    };
+    b.onclick = () => setZoom(b.dataset.view, isNaN(Number(b.dataset.zoom)) ? b.dataset.zoom : Number(b.dataset.zoom));
   });
 
   const stagePairs = {left: 'right', right: 'left', focus: 'focus-right', 'focus-right': 'focus'};
@@ -705,7 +657,7 @@ function bind() {
     img.onerror = () => fail(new Error('画像を読み込めませんでした。レビューの画像ファイルを確認してください。'));
     let drag = null;
     stage.onpointerdown = e => {
-      if (e.button !== 0 || e.pointerType === 'touch') return;
+      if (e.button !== 0) return;
       drag = {x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop};
       isDraggingStage = true;
       stage.setPointerCapture(e.pointerId);
@@ -779,7 +731,6 @@ function bind() {
     button.disabled = true;
     try {
       await persist(true);
-      if (portable) { portable.present(); return; }
       try {
         const info = workspaceInfo || await api('/api/info');
         workspaceInfo = info;
@@ -803,7 +754,6 @@ function bind() {
   };
 
   $('copy').onclick = async () => {
-    if (portable) { await portable.copy(showToast); return; }
     try {
       const info = workspaceInfo || await api('/api/info');
       workspaceInfo = info;
@@ -907,7 +857,6 @@ function renderLibrary() {
 
 async function init() {
   initTheme();
-  if (portable) portable.setup();
   api('/api/info').then(info => { workspaceInfo = info; }).catch(() => {});
   if (!reviewId) {
     $('landing').hidden = false;
@@ -964,8 +913,7 @@ async function init() {
   $('title').textContent = review.title;
   document.title = review.title + ' · 画像レビュー';
   $('overall-note').value = draft.overall_note;
-  if (portable) portable.status(setSaveStatus);
-  else setSaveStatus('下書き保存済み', 'saved');
+  setSaveStatus('下書き保存済み', 'saved');
   bind();
   renderCompareOptions();
   select(0);
