@@ -1,9 +1,11 @@
 """Agent-facing CLI. Run `python -m stylekit --help` from the kit folder."""
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 from .workspace import Workspace
-from .storage import read_json,atomic_write_json
+from .storage import read_json,atomic_write_json,atomic_write_bytes
 from .review import ReviewStore
 
 def _parse_labels(raw):
@@ -48,8 +50,16 @@ def main(argv=None):
     record=sub.add_parser('record');record.add_argument('--session',required=True);record.add_argument('--turn',required=True);record.add_argument('--image',nargs='+',required=True);record.add_argument('--workflow',default=None);record.add_argument('--seed',type=int,default=123456)
     review=sub.add_parser('review').add_subparsers(dest='review_cmd',required=True)
     rc=review.add_parser('create');rc.add_argument('--turn',default=None);rc.add_argument('--experiment',nargs='*',default=[]);rc.add_argument('--reference',nargs='*',default=[]);rc.add_argument('--title',default='画像レビュー');rc.add_argument('--labels',nargs='*',default=None,help='JSON file path, inline JSON object/list, or positional label strings')
+    rc.add_argument('--lan',action='store_true',help='Create a private Wi-Fi review link for review wait')
+    rc.add_argument('--lan-host',help='Private IPv4 address to use instead of detecting the LAN interface')
+    rc.add_argument('--port',type=int,default=8767)
     rs=review.add_parser('show');rs.add_argument('--id',required=True);rs.add_argument('--feedback',action='store_true')
     rw=review.add_parser('wait',help='Wait for review submission (also serves UI on --port if not running)');rw.add_argument('--id',required=True);rw.add_argument('--since-revision',type=int,default=None);rw.add_argument('--timeout',type=float,default=86400);rw.add_argument('--port',type=int,default=8767)
+    notify=rw.add_mutually_exclusive_group()
+    notify.add_argument('--notify-conversation',help='Antigravity conversation ID to wake via agentapi when submitted')
+    notify.add_argument('--notify-codex',action='store_true',help='Queue a follow-up in the current Codex chat (CODEX_THREAD_ID) when submitted')
+    rx=review.add_parser('export',help='Bundle review images and UI into an offline HTML file');rx.add_argument('--id',required=True);rx.add_argument('--output',required=True)
+    ri=review.add_parser('import',help='Submit feedback copied from the offline review');ri.add_argument('--id',required=True);ri.add_argument('--input',required=True,help='Feedback JSON file or - for stdin')
     sub.add_parser('doctor')
     args=p.parse_args(argv);w=Workspace(args.workspace)
     if args.cmd=='init':
@@ -94,20 +104,61 @@ def main(argv=None):
             result=reviews.get(args.id)
             if args.feedback:result=result['submitted']
         elif args.review_cmd=='wait':
-            result=reviews.wait(args.id,since_revision=args.since_revision,timeout=args.timeout,serve_port=args.port)
+            thread = os.environ.get('CODEX_THREAD_ID') if args.notify_codex else None
+            if args.notify_codex and not thread:p.error('--notify-codex requires CODEX_THREAD_ID from the current Codex chat')
+            try:
+                result=reviews.wait(args.id,since_revision=args.since_revision,timeout=args.timeout,serve_port=args.port,
+                                    notify_conversation=args.notify_conversation,notify_codex_thread=thread)
+            except ValueError as exc:
+                p.exit(2, f'StyleFork: {exc}\n')
+        elif args.review_cmd=='export':
+            from .review_export import review_html
+            output = Path(args.output).resolve()
+            if output.suffix.lower() != '.html':
+                p.error('--output must be an .html file')
+            atomic_write_bytes(output, review_html(reviews, args.id))
+            result={'review_id':args.id,'offline_html':str(output),'size_bytes':output.stat().st_size}
+        elif args.review_cmd=='import':
+            payload = json.load(sys.stdin.buffer) if args.input == '-' else read_json(args.input)
+            if not isinstance(payload, dict) or payload.get('review_id') != args.id:
+                p.error('Offline feedback does not match --id')
+            try:
+                result=reviews.save(args.id,payload,submit=True)['submitted']
+            except ValueError as exc:
+                p.exit(2, f'StyleFork: {exc}\n')
         else:
             from .comfy import free_memory
+            if not 1 <= args.port <= 65535:p.error('--port must be between 1 and 65535')
+            host = None
+            lan_unavailable = None
+            if args.lan or args.lan_host:
+                from .server import enable_lan_review, lan_host
+                try:
+                    host = lan_host(args.lan_host)
+                except (OSError, ValueError) as exc:
+                    if args.lan_host:p.error(str(exc))
+                    lan_unavailable = str(exc)
             free_memory(w.config().get('comfy_url','http://127.0.0.1:8188'),unload_models=True,clear_history=True)
             result=reviews.create(title=args.title,batch_id=args.turn,experiments=args.experiment,references=args.reference,labels=_parse_labels(args.labels))
-            url=f'http://127.0.0.1:8767/reviews?review={result["review_id"]}'
+            url=f'http://127.0.0.1:{args.port}/reviews?review={result["review_id"]}'
             result['url']=url
             result['markdown_link']=f'[画像レビューを開く ({result["review_id"]})]({url})'
             result['wait_command']=f'python .agents/stylefork.py review wait --id {result["review_id"]}'
+            if args.port != 8767:result['wait_command']+=f' --port {args.port}'
+            if os.environ.get('CODEX_THREAD_ID'):result['wait_command']+=' --notify-codex'
+            if host:
+                result['lan_url']=enable_lan_review(reviews,result['review_id'],host,args.port)
+                result['lan_markdown_link']=f'[同じWi-Fiでレビューを開く]({result["lan_url"]})'
+            if lan_unavailable:result['lan_unavailable']=lan_unavailable
     elif args.cmd=='doctor':
         from .comfy import request
         result={'workspace':str(w.root),'styles':len(w.styles()),'python_only_ui':True,'comfy_url':w.config().get('comfy_url','http://127.0.0.1:8188')}
         try:request(result['comfy_url']+'/system_stats',timeout=3);result['comfy_reachable']=True
         except Exception as exc:result['comfy_reachable']=False;result['comfy_error']=str(exc)
-    print(json.dumps(result,ensure_ascii=False,indent=2));return 0
+    try:
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+    except UnicodeEncodeError:
+        print(json.dumps(result,ensure_ascii=True,indent=2))
+    return 0
 
 if __name__=='__main__':raise SystemExit(main())

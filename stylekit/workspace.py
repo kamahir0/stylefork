@@ -168,12 +168,11 @@ class Workspace:
             source=Path(source).resolve()
             if not source.is_file() or source.suffix.lower() not in {'.png','.jpg','.jpeg','.webp'}:raise ValueError('Expected an image file')
             hashed=sha256_file(source);target=folder/(run_id+f'_{index:02d}'+source.suffix.lower())
-            snapshot=self.data/'objects'/(hashed+source.suffix.lower())
-            raw=source.read_bytes();atomic_write_bytes(target,raw)
-            if not snapshot.exists():atomic_write_bytes(snapshot,raw)
+            atomic_write_bytes(target,source.read_bytes())
+            target_rel=rel_posix(target,self.root)
             label=source.stem
             if label.isdigit():label=f"{turn['title']}_{int(label)+1:02d}" if len(images)>1 else turn['title']
-            outputs.append({'path':rel_posix(target,self.root),'image_path':rel_posix(snapshot,self.root),'sha256':hashed,'label':label})
+            outputs.append({'path':target_rel,'image_path':target_rel,'sha256':hashed,'label':label})
         if not outputs:raise ValueError('At least one generated image is required')
         recipe=copy.deepcopy(session['working_recipe'])
         if workflow is None:workflow,_=assemble_workflow({'preset_id':session['base_style_id'],**recipe},subject_prompt=session['requirements'],negative_extra=session['negative_extra'],seed=seed)

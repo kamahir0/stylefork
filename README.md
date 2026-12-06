@@ -53,6 +53,11 @@ Arbitrary architectures and arbitrary uploaded workflow graphs are not universal
 
 Project instructions (`AGENTS.md`) and `.agents/skills/stylefork-project/SKILL.md` are created as standard templates on first initialization and preserved on subsequent `init` runs, so each project can customize its own agent rules, extra skills, or optional local `.stylefork/hooks/on_review_submit.py` hook.
 
+## Review on another device
+
+- **Same trusted Wi-Fi.** Create the review with `review create --lan --turn <turn-id>`, run the returned `wait_command`, and open the returned `lan_markdown_link` on the phone or tablet. The layout adapts to its screen. If automatic interface selection picks the wrong address, pass `--lan-host <private-ipv4>` to `review create`. The device needs access to the host's TCP port (8767 by default).
+- **Away from that network.** Use **オフライン用 HTML を保存** in the review, or run `python .agents/stylefork.py review export --id <review-id> --output review.html`. Transfer the file to the other device and open it in a browser that runs local HTML with JavaScript. **評価を確定してコピー** prepares the request to paste into Codex. The agent imports the included feedback JSON with `review import --id <review-id> --input <file>`.
+
 ## Data stays separate
 
 ```text
@@ -78,7 +83,7 @@ python scripts/release.py
 
 The release script uses an explicit source allowlist and excludes user workspaces, images, models, credentials and generated outputs. See [releasing](docs/RELEASING.md) before publishing.
 
-This is an initial release. Recipe provenance improves reproducibility but does not guarantee identical pixels across hardware or changed model files. Exact existing images are preserved as snapshots.
+This is an initial release. Recipe provenance improves reproducibility but does not guarantee identical pixels across hardware or changed model files. Recorded runs store SHA-256 digests alongside output image files.
 
 Inspired by the human/agent collaboration approach of [Charakuru](https://github.com/nanocle/Charakuru). This is an independent project; no Charakuru code or assets are included.
 

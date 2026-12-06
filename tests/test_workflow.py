@@ -78,10 +78,29 @@ class WorkflowTests(unittest.TestCase):
         review=reviews.save(review['review_id'],{'revision':0,'ratings':{'1':{'verdict':'good','note':'Eyes look good'}}},submit=True)
         self.assertEqual(review['submitted']['items'][0]['experiment_id'],run['run_id'])
         self.assertEqual(reviews.image(review['review_id'],1).read_bytes(),raw)
+        self.assertEqual(reviews.catalog_image(run['run_id'],0).read_bytes(),raw)
         self.assertFalse(hasattr(self.w,'drive_plan'))
         self.assertNotIn('drive_folder_id',self.w.config())
         self.assertTrue(run['outputs'][0]['path'].startswith('output/concept/'+turn['turn_id']+'/'))
+        self.assertEqual(run['outputs'][0]['image_path'],run['outputs'][0]['path'])
+        self.assertFalse((self.w.data/'objects').exists())
         self.assertEqual(len(self.w.styles()),2)
+
+    def test_missing_object_snapshot_falls_back_to_output_path_not_traversal(self):
+        session=self.w.create_session('base');turn=self.w.create_turn(session['session_id'],title='fallback',theme='concept')
+        image=self.root/'input.png';raw=png(image)
+        run=self.w.record_run(session['session_id'],turn['turn_id'],[image])
+        run_file=self.w.data/'runs'/(run['run_id']+'.json')
+        run_data=read_json(run_file)
+        run_data['outputs'][0]['image_path']='.stylefork/objects/deleted.png'
+        atomic_write_json(run_file,run_data)
+        reviews=ReviewStore(self.root)
+        review=reviews.create(title='Fallback review',batch_id=turn['turn_id'])
+        self.assertEqual(reviews.image(review['review_id'],1).read_bytes(),raw)
+        self.assertEqual(reviews.catalog_image(run['run_id'],0).read_bytes(),raw)
+        run_data['outputs'][0]['image_path']='../outside.png'
+        atomic_write_json(run_file,run_data)
+        with self.assertRaises(ValueError):reviews.catalog_image(run['run_id'],0)
 
     def test_path_traversal_is_rejected(self):
         for bad in ['../style','/absolute','a/b','C:\\outside','..']:

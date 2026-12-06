@@ -7,7 +7,7 @@ description: Create and review images in StyleFork using immutable saved styles,
 
 Use `python .agents/stylefork.py <command...>` from this creation project. The helper selects this project and locates the shared kit through `.stylefork/config.json`. First run `doctor`, then inspect `style list` and the explicit session associated with this chat. Use command `--help` for arguments. The shared kit's AGENTS.md is for development and is not required for image creation.
 
-Keep images in `output/<concept>/<turn>/`, saved styles in `styles/`, and settings, sessions, turns, runs, workflows, snapshots and reviews under `.stylefork/`. A fresh project requires no legacy history, media index, path aliases or migration records. Never use global active-session state.
+Keep images in `output/<concept>/<turn>/`, saved styles in `styles/`, and settings, sessions, turns, runs, workflows and reviews under `.stylefork/`. A fresh project requires no legacy history, media index, path aliases or migration records. Never use global active-session state.
 
 ## Choose a base and isolate work
 
@@ -21,9 +21,14 @@ Create one `turn --session <id> --title <short_title> --theme <concept>` per ima
 
 If using another generator or an external workflow, record the actual image and workflow with `record`, and keep the session recipe aligned with the settings actually used. Treat incomplete external provenance as incomplete, rather than claiming exact reproduction. Model files and reference art are not kit assets.
 
-Create a numbered review with `review create --turn <id> --reference <past_run_or_experiment_ids...>`, using `--labels` (JSON file path, inline JSON, or positional label strings) for short human-readable names. `review create` also unloads ComfyUI models/cache so the PC stays responsive during review. Include the past references actually needed for this comparison. Always present the returned review URL as a clickable Markdown link (`[画像レビューを開く (<review_id>)](http://127.0.0.1:8767/reviews?review=<review_id>)`) — never wrap the URL in backticks (`` `http://...` ``), as backticks disable link clicking in chat. Do not ask the user to find output files or copy long IDs. The viewer supports enlarging, side-by-side comparisons and fullscreen (F, arrows, bottom-left filmstrip that hides on inactivity).
+Create a numbered review with `review create --lan --turn <id> --reference <past_run_or_experiment_ids...>`, using `--labels` (JSON file path, inline JSON, or positional label strings) for short human-readable names. Include the references needed for the comparison. `review create` also unloads ComfyUI models/cache so the PC stays responsive during review. Present the returned `markdown_link` for the host PC and `lan_markdown_link` when available for a phone or tablet on the same trusted Wi-Fi. Keep the links clickable and the LAN link within the current chat. For a PC-only review, omit `--lan`.
 
-Right after `review create` (as your final tool call before ending the turn), start `python .agents/stylefork.py review wait --id <review_id>` as a background task (`WaitMsBeforeAsync: 500`, `IsDaemon: false`). `review wait` serves the UI on port 8767 if not already running and exits with the submitted feedback JSON as soon as the user clicks "評価を確定", waking up the session automatically.
+Start the returned `wait_command` in the background before sharing the links. Then finish the generation turn so the app can send its normal completion notification. A LAN link is active while the waiter serves its review.
+
+- In Codex Desktop, `wait_command` includes `--notify-codex` when created from a Codex chat. Launch it from that same chat so it inherits `CODEX_THREAD_ID`. Let the shell call return with the process still running and finish the turn. On submission, `codex queue` sends the follow-up to that chat. A successful queue operation records delivery to the queue, and the desktop app can pick it up even when the CLI prints a direct-resume warning.
+- In Antigravity, use `--notify-conversation <conversation_id>` when a Conversation ID is available and start the waiter with `WaitMsBeforeAsync: 500`, `IsDaemon: true`. On submission, the waiter wakes that conversation through `agentapi send-message`. With neither integration available, run the waiter in the background and use the review receipt to continue manually.
+
+For reviews away from the same Wi-Fi, run `review export --id <id> --output <path.html>`. The file contains the images and reviewer, so provide it as a downloadable artifact where supported or via a file transfer channel the user has authorized. A host-local path identifies the file on the PC. In a browser that runs local HTML with JavaScript, the user can open the file, choose **評価を確定してコピー**, and paste the request into the same Codex chat. When they do, save the embedded feedback JSON temporarily and run `review import --id <id> --input <json-file>` before analyzing. If the revision has changed, show the conflicting feedback and keep both copies until the user resolves the difference.
 
 ## Read feedback and fork only on request
 

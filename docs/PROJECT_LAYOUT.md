@@ -13,9 +13,9 @@ styles/
 
 `output/<concept>/<turn>/` contains the images a human reviews. A turn can contain several generation batches. Workflow JSON is stored internally in `.stylefork/workflows/`. `styles/<style_id>.json` contains immutable recipes and their parent lineage. Creating images and evaluating them never edits a saved style.
 
-`.stylefork/` holds configuration, sessions, turns, run provenance, reviews, image snapshots, references, logs and imported historical records. It is hidden on Windows as well as dot-prefixed on other systems. Historical experiments and feedback remain queryable with `history`; they are not automatically used as current session defaults.
+`.stylefork/` holds configuration, sessions, turns, run provenance, reviews, references, logs and imported historical records. It is hidden on Windows as well as dot-prefixed on other systems. Historical experiments and feedback remain queryable with `history`; they are not automatically used as current session defaults.
 
-`init` initializes a local Git repository (`.git/`) if not already present and writes a default `.gitignore` (preserving any existing `.gitignore` on subsequent runs) so coding agents operate without non-git workspace restrictions. By default, images (`*.png`, `*.jpg`, `*.webp`, `.stylefork/objects/`, `.stylefork/references/`), model weights, locks, logs and caches are ignored while text files (`AGENTS.md`, `.agents/`, `styles/*.json`, and `.stylefork/` JSON/Markdown/hook scripts) remain trackable in Git.
+`init` initializes a local Git repository (`.git/`) if not already present and writes a default `.gitignore` (preserving any existing `.gitignore` on subsequent runs) so coding agents operate without non-git workspace restrictions. By default, images (`*.png`, `*.jpg`, `*.webp`, `.stylefork/references/`), model weights, locks, logs and caches are ignored while text files (`AGENTS.md`, `.agents/`, `styles/*.json`, and `.stylefork/` JSON/Markdown/hook scripts) remain trackable in Git.
 
 The shared kit checkout and ComfyUI installation belong outside creation projects. `kit_home` and optional `comfy_home` in `.stylefork/config.json` can be absolute or project-relative paths. `comfy_url` is the generation endpoint; it is independent of either filesystem location. ComfyUI remains a separately managed service, not a project dependency copied into every workspace.
 

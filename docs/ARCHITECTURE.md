@@ -1,6 +1,6 @@
 # Data model and invariants
 
-The Python standard library serves a buildless HTML/CSS/JavaScript app on loopback. It does not invoke a language model. A coding agent uses the CLI against an explicit workspace.
+The Python standard library serves the HTML/CSS/JavaScript studio on loopback and can serve an individual review on a private LAN address. A coding agent uses the CLI against an explicit workspace.
 
 ## Saved style
 
@@ -14,7 +14,7 @@ A session pins a saved style ID and hash. It owns mutable `requirements`, `negat
 
 ## Turn and run
 
-A turn owns one concept/thread directory and groups all batches produced for that exchange. A run records its session revision, base hash, effective recipe, requirements, one-off negatives, seed, actual workflow, image paths and immutable image snapshots. External registration must supply the actual workflow when available; an assembled recipe is not proof that an external generator used it.
+A turn owns one concept/thread directory and groups all batches produced for that exchange. A run records its session revision, base hash, effective recipe, requirements, one-off negatives, seed, actual workflow, output image paths and SHA-256 digests. External registration must supply the actual workflow when available; an assembled recipe is not proof that an external generator used it.
 
 Forking a session creates another immutable style. Forking with a run ID takes that run's recipe, even if the session has since changed. Requirements and one-off negatives are never copied. A save intent is required and recorded. This is an audit field; the agent must obtain the intent from the user rather than invent it.
 
@@ -22,10 +22,14 @@ Forking a session creates another immutable style. Forking with a run ID takes t
 
 A review pins a numbered image set. Adding references appends numbers. Drafts are separate from explicit submissions; each submission is retained. General good/bad verdicts do not imply a style save, an attribute ranking or a Champion promotion. Existing legacy review sets and research archives are supported through a read adapter.
 
+Offline exports embed the review's images and draft revision in standalone HTML. Importing the resulting feedback checks the review ID and saves through the same revision-checked path as an online submission.
+
+`review wait` can deliver a follow-up to the Codex chat that launched it or to an explicit Antigravity conversation ID. It triggers only after a newer submission is saved. The waiting process owns the target, and browser requests cannot supply a chat ID or continuation command.
+
 ## Boundaries
 
 - UI and runtime data require no third-party Python packages.
-- Host and Origin checks restrict local writes; image routes serve only allowlisted, workspace-contained files.
+- Host and Origin checks restrict browser writes. A `review wait` listener enabled by `review create --lan` also requires the review's random link key for content and feedback. The LAN listener exposes only that review and closes when the waiter exits. Image routes serve only allowlisted, workspace-contained files.
 - The UI contains no arbitrary command execution endpoint. Copying a request does not run an agent. If a creation project defines `.stylefork/hooks/on_review_submit.py`, submitting a review runs that local script with submission metadata on stdin after persisting `feedback.json`.
 - ComfyUI executes generation only through an explicit CLI action. The built-in graph targets standard SD/SDXL-style models; other architectures need their own adapter.
 - External storage or cloud synchronization is outside the kit's scope and belongs to project-specific agent instructions.

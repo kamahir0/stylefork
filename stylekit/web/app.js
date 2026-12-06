@@ -1,9 +1,16 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const verdictNames = {good:'良い', neutral:'普通', bad:'微妙', unsure:'判断困難', '':'未評価'};
-let review, draft, current = 0, catalog = [], timer, toastTimer, queue = Promise.resolve(), generation = 0, savedGeneration = 0;
+let review, draft, items = [], current = 0, timer, toastTimer, transitionController = null, queue = Promise.resolve(), generation = 0, savedGeneration = 0;
 let conflict = false, focused = false, nativeFullscreen = false, chromeTimer, isDraggingStage = false, syncingScroll = false;
 let workspaceInfo = null;
+let offlineReceipt = null, offlineStorageKey;
+
+const offlineData = $('offline-data') ? JSON.parse($('offline-data').textContent) : null;
+const params = new URLSearchParams(location.search);
+const reviewId = offlineData?.review.review_id || params.get('review');
+const lanKey = params.get('key');
+const local = !offlineData && !lanKey;
 
 function buildContinuationPrompt(wsPath) {
   const ws = wsPath ? `データワークスペースは「${wsPath}」です。` : '';
@@ -16,7 +23,8 @@ const savedCenter = {
   focus: {rx: 0.5, ry: 0.5},
   'focus-right': {rx: 0.5, ry: 0.5}
 };
-const reviewId = new URLSearchParams(location.search).get('review');
+const rateable = item => item.role !== 'reference';
+const verdictButtons = () => document.querySelectorAll('#verdicts button, #focus-verdicts button');
 
 const themeIcons = {
   auto: '<svg class="icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>自動</span>',
@@ -36,7 +44,8 @@ function initTheme() {
     }
     btn.innerHTML = themeIcons[mode] || themeIcons.auto;
   };
-  let currentMode = localStorage.getItem('stylefork-theme') || 'auto';
+  let currentMode = 'auto';
+  try { currentMode = localStorage.getItem('stylefork-theme') || 'auto'; } catch (_) {}
   apply(currentMode);
   btn.onclick = () => {
     const order = ['auto', 'dark', 'light'];
@@ -67,23 +76,52 @@ function setSaveStatus(text, state = 'saved') {
 function fail(e) {
   $('error').textContent = e.message || String(e);
   $('error').hidden = false;
-  setSaveStatus('保存できませんでした', 'error');
 }
 
-async function api(path, data) {
-  const response = await fetch(path, data === undefined ? {} : {
+function accessUrl(path) {
+  return lanKey ? `${path}${path.includes('?') ? '&' : '?'}key=${encodeURIComponent(lanKey)}` : path;
+}
+
+async function api(path, data, signal) {
+  const init = data === undefined ? {} : {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(data)
-  });
+  };
+  if (signal) init.signal = signal;
+  let response;
+  try {
+    response = await fetch(accessUrl(path), init);
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw new Error('レビューに接続できません。StyleFork が起動しているか確認して、もう一度お試しください。');
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '読み込みに失敗しました');
   return result;
 }
 
 const numberText = item => '#' + String(item.number).padStart(2, '0');
-const imageUrl = item => `/image?review=${encodeURIComponent(reviewId)}&number=${item.number}`;
-function rating(item) { return draft.ratings[String(item.number)] || {verdict: '', note: ''}; }
+const imageUrl = item => offlineData ? offlineData.images[item.number] :
+  accessUrl(`/image?review=${encodeURIComponent(reviewId)}&number=${item.number}`);
+function rating(item) {
+  const value = draft.ratings[String(item.number)];
+  return {verdict: value?.verdict ?? '', note: value?.note ?? ''};
+}
+
+function feedbackPayload() {
+  return {review_id: reviewId, revision: draft.revision, ratings: draft.ratings, overall_note: draft.overall_note};
+}
+
+function saveOfflineDraft() {
+  try {
+    localStorage.setItem(offlineStorageKey, JSON.stringify({draft, receipt: offlineReceipt}));
+    savedGeneration = generation;
+    setSaveStatus('この端末に下書きを保存');
+  } catch (_) {
+    setSaveStatus('この画面で編集中', 'dirty');
+  }
+}
 
 function hasUnsubmittedChanges() {
   if (!review?.submitted) return false;
@@ -97,10 +135,15 @@ function hasUnsubmittedChanges() {
 
 function markDirty() {
   generation++;
+  if (offlineData) {
+    saveOfflineDraft();
+    renderReceipt();
+    return;
+  }
   setSaveStatus('保存待ち…', 'dirty');
   renderReceipt();
   clearTimeout(timer);
-  timer = setTimeout(() => persist().catch(fail), 650);
+  timer = setTimeout(() => persist().catch(e => { setSaveStatus('下書きの保存に失敗', 'error'); fail(e); }), 650);
 }
 
 function persist(submit = false) {
@@ -110,7 +153,7 @@ function persist(submit = false) {
     if (!submit && generation === savedGeneration) return;
     const sentGeneration = generation;
     setSaveStatus('保存中…', 'saving');
-    const payload = {revision: draft.revision, ratings: structuredClone(draft.ratings), overall_note: draft.overall_note};
+    const payload = feedbackPayload();
     let result;
     try {
       result = await api(`/api/review/${reviewId}/${submit ? 'submit' : 'draft'}`, payload);
@@ -136,10 +179,10 @@ function persist(submit = false) {
 
 const preloaded = new Set();
 function preloadAdjacent() {
-  if (!review?.items?.length) return;
-  const len = review.items.length;
+  if (offlineData) return;
+  const len = items.length;
   for (const offset of [1, -1]) {
-    const item = review.items[(current + offset + len) % len];
+    const item = items[(current + offset + len) % len];
     const url = imageUrl(item);
     if (!preloaded.has(url)) {
       preloaded.add(url);
@@ -151,34 +194,32 @@ function preloadAdjacent() {
 
 function renderCards(popCurrent = false) {
   const container = $('cards');
-  if (container.children.length !== review.items.length) {
+  if (container.children.length !== items.length) {
     container.replaceChildren();
-    review.items.forEach((item, index) => {
+    items.forEach((item, index) => {
       const card = document.createElement('button');
       card.className = 'card';
-      card.setAttribute('aria-label', `${numberText(item)} ${item.label}`);
       const img = document.createElement('img');
       img.src = imageUrl(item);
-      img.alt = item.label;
+      img.alt = '';
       img.loading = 'lazy';
       const caption = document.createElement('span');
       caption.className = 'caption';
       const num = document.createElement('strong');
       num.textContent = numberText(item);
-      const role = document.createElement('span');
-      role.textContent = item.role === 'reference' ? '比較用' : '候補';
-      caption.append(num, role);
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = item.label;
       const status = document.createElement('span');
       status.className = 'status';
-      card.append(img, caption, name, status);
+      caption.append(num, name);
+      status.hidden = !rateable(item);
+      card.append(img, caption, status);
       card.onclick = () => select(index);
       container.append(card);
     });
   }
-  review.items.forEach((item, index) => {
+  items.forEach((item, index) => {
     const r = rating(item);
     const card = container.children[index];
     const isCurrent = index === current;
@@ -189,28 +230,37 @@ function renderCards(popCurrent = false) {
     status.dataset.verdict = r.verdict || '';
     const nextText = verdictNames[r.verdict] + (r.note ? ' · メモあり' : '');
     if (status.textContent !== nextText) status.textContent = nextText;
+    card.setAttribute('aria-label', `${numberText(item)} ${item.label}${rateable(item) ? `、${nextText}` : ''}`);
     if (popCurrent && isCurrent) {
       status.classList.remove('pop-anim');
       void status.offsetWidth;
       status.classList.add('pop-anim');
     }
   });
-  const candidates = review.items.filter(i => i.role === 'candidate');
+  const candidates = items.filter(rateable);
   const ratedCandidates = candidates.filter(i => rating(i).verdict || rating(i).note.trim()).length;
-  $('progress').textContent = `${ratedCandidates}/${candidates.length}`;
+  const progress = candidates.length ? `評価 ${ratedCandidates} / ${candidates.length} 枚` : '参考画像のみ';
+  if ($('progress').textContent !== progress) $('progress').textContent = progress;
   renderFilmstrip();
 }
 
 function renderCompareOptions() {
   const chosen = $('compare').value;
+  const others = review.items.filter(item => item !== items[current]);
   for (const selectEl of [$('compare'), $('focus-compare')]) {
-    if (!selectEl) continue;
     selectEl.replaceChildren(new Option('なし', ''));
-    review.items.forEach(item => {
-      selectEl.add(new Option(`${numberText(item)} ${item.label}`, String(item.number)));
-    });
-    selectEl.value = chosen;
+    for (const [isCandidate, label] of [[false, '参考画像'], [true, '今回の候補']]) {
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const item of others.filter(item => rateable(item) === isCandidate)) {
+        group.append(new Option(`${numberText(item)} ${item.label}`, String(item.number)));
+      }
+      if (group.children.length) selectEl.append(group);
+    }
+    selectEl.disabled = !others.length;
+    selectEl.value = others.some(item => String(item.number) === chosen) ? chosen : '';
   }
+  if (chosen !== $('compare').value) setCompare($('compare').value);
 }
 
 function getStageCenter(stage) {
@@ -272,25 +322,28 @@ function select(index) {
     savedCenter.focus = {rx: 0.5, ry: 0.5};
   }
 
-  current = (index + review.items.length) % review.items.length;
-  const item = review.items[current];
+  current = (index + items.length) % items.length;
+  const item = items[current];
   const r = rating(item);
-  $('current-label').textContent = `${numberText(item)} (${current + 1}/${review.items.length})`;
-  $('rating-label').textContent = `${numberText(item)} ${item.label}`;
-  if ($('role-badge')) {
-    $('role-badge').textContent = item.role === 'reference' ? '比較用（過去画像）' : '今回の候補';
-    $('role-badge').dataset.role = item.role;
-  }
-  $('left-name').textContent = `${numberText(item)} ${item.label}`;
+  $('current-label').textContent = `${current + 1} / ${items.length}`;
+  $('rating-label').textContent = `${numberText(item)} ${item.label} の評価`;
+  $('image-feedback').hidden = $('image-rating').hidden = $('focus-verdicts').hidden = $('focus-note').hidden = !rateable(item);
+  $('left-name').textContent = `${rateable(item) ? '候補' : '参考'} ${numberText(item)} ${item.label}`;
   $('left-image').src = imageUrl(item);
   $('left-image').alt = item.label;
   triggerImageTransition($('left-image'));
   $('image-note').value = r.note;
   if ($('focus-note')) $('focus-note').value = r.note;
-  $('filename').textContent = item.path;
+  $('filename').textContent = item.path || '';
   $('hypothesis').textContent = item.hypothesis || '（生成条件の記録なし）';
-  $('fork-image').hidden = !(item.run_id && item.session_id);
+  $('fork-image').hidden = !(local && item.run_id && item.session_id);
+  renderCompareOptions();
   renderCards();
+  const card = $('cards').children[current];
+  const rail = $('cards');
+  if (card.offsetLeft < rail.scrollLeft || card.offsetLeft + card.offsetWidth > rail.scrollLeft + rail.clientWidth) {
+    rail.scrollLeft = card.offsetLeft - (rail.clientWidth - card.offsetWidth) / 2;
+  }
   renderVerdicts();
   preloadAdjacent();
   if (focused) renderFocusImage();
@@ -308,9 +361,9 @@ function showChrome() {
 
 function renderFilmstrip() {
   const strip = $('filmstrip');
-  if (strip.children.length !== review.items.length) {
+  if (strip.children.length !== items.length) {
     strip.replaceChildren();
-    review.items.forEach((item, index) => {
+    items.forEach((item, index) => {
       const button = document.createElement('button');
       button.className = 'film-thumb';
       button.setAttribute('aria-label', `全画面 ${numberText(item)} ${item.label}`);
@@ -324,7 +377,7 @@ function renderFilmstrip() {
       strip.append(button);
     });
   }
-  review.items.forEach((item, index) => {
+  items.forEach((item, index) => {
     const r = rating(item);
     const button = strip.children[index];
     const isCurrent = index === current;
@@ -332,19 +385,19 @@ function renderFilmstrip() {
     button.dataset.verdict = r.verdict || '';
     button.setAttribute('aria-pressed', String(isCurrent));
     const text = button.querySelector('span');
-    const badge = r.verdict ? ` [${verdictNames[r.verdict]}]` : '';
+    const badge = rateable(item) && r.verdict ? ` [${verdictNames[r.verdict]}]` : '';
     const nextText = `${numberText(item)} ${item.label}${badge}`;
     if (text.textContent !== nextText) text.textContent = nextText;
   });
 }
 
 function renderFocusImage() {
-  const item = review.items[current];
+  const item = items[current];
   $('focus-image').src = imageUrl(item);
   $('focus-image').alt = item.label;
   triggerImageTransition($('focus-image'));
   $('focus-name').textContent = `${numberText(item)} ${item.label}`;
-  $('focus-counter').textContent = `${current + 1} / ${review.items.length}`;
+  $('focus-counter').textContent = `${current + 1} / ${items.length}`;
   if ($('focus-note')) $('focus-note').value = rating(item).note;
   setZoom('focus', scales.focus, null, true);
   $('filmstrip').children[current]?.scrollIntoView({block: 'nearest', inline: 'nearest'});
@@ -390,8 +443,8 @@ async function enterFocus() {
 }
 
 function renderVerdicts(popVerdict = null) {
-  const currentVerdict = rating(review.items[current]).verdict;
-  document.querySelectorAll('[data-verdict]').forEach(b => {
+  const currentVerdict = rating(items[current]).verdict;
+  verdictButtons().forEach(b => {
     const active = b.dataset.verdict === currentVerdict;
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', String(active));
@@ -404,7 +457,8 @@ function renderVerdicts(popVerdict = null) {
 }
 
 function setVerdict(verdict) {
-  const item = review.items[current];
+  const item = items[current];
+  if (!rateable(item)) return;
   const n = String(item.number);
   const cur = rating(item);
   const nextVerdict = cur.verdict === verdict ? '' : verdict;
@@ -415,6 +469,16 @@ function setVerdict(verdict) {
 }
 
 function renderReceipt() {
+  if (offlineData) {
+    $('receipt').hidden = offlineReceipt === null;
+    const changed = offlineReceipt !== null && offlineReceipt !== JSON.stringify(feedbackPayload());
+    $('receipt').classList.toggle('dirty', changed);
+    $('submit-label').textContent = '評価を確定してコピー';
+    if (offlineReceipt === null) return;
+    $('receipt-text').textContent = changed ? '編集を反映するには、もう一度「評価を確定してコピー」を押してください。' :
+      '依頼文を Codex のチャットに貼り付けて送信してください。';
+    return;
+  }
   const submitted = review?.submitted;
   const submitLabel = $('submit-label') || $('submit');
   $('receipt').hidden = !submitted;
@@ -425,12 +489,40 @@ function renderReceipt() {
   const dirtyAfterSubmit = hasUnsubmittedChanges();
   $('receipt').classList.toggle('dirty', dirtyAfterSubmit);
   if (dirtyAfterSubmit) {
-    $('receipt-text').textContent = `⚠ 確定後に未反映の編集があります。もう一度「評価を確定」を押すと AI 用ファイルに反映されます。（前回確定：${new Date(submitted.submitted_at).toLocaleString('ja-JP')}）`;
+    $('receipt-text').textContent = '編集を反映するには、もう一度「評価を確定」を押してください。';
     submitLabel.textContent = '評価を再確定';
   } else {
-    $('receipt-text').textContent = `確定済み：${new Date(submitted.submitted_at).toLocaleString('ja-JP')}。確定後の編集は、もう一度「評価を確定」で反映できます。`;
+    $('receipt-text').textContent = '評価を保存しました。チャットで続ける場合は依頼文をコピーできます。';
     submitLabel.textContent = '評価を確定';
   }
+}
+
+async function copyPrompt(text) {
+  const manual = $('manual-copy');
+  const field = $('prompt-text');
+  const active = document.activeElement;
+  field.value = text;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch (_) {}
+  if (!copied) {
+    manual.hidden = false;
+    field.focus({preventScroll: true});
+    field.select();
+    try { copied = document.execCommand('copy'); } catch (_) {}
+    if (copied) active?.focus({preventScroll: true});
+  }
+  manual.hidden = copied;
+  if (copied) showToast('Codex への依頼文をコピーしました');
+}
+
+function receiptPrompt() {
+  if (!offlineData) return buildContinuationPrompt(workspaceInfo?.workspace);
+  return `StyleFork の画像レビュー ${reviewId} をオフラインで評価しました。以下の JSON を一時ファイルに保存し、現在の制作プロジェクトで python .agents/stylefork.py review import --id ${reviewId} --input <JSONファイル> を実行してください。リビジョンが競合した場合は現在の評価を上書きせず、差分を確認してください。取り込み後に評価を分析し、私が明示的に依頼した場合のみ次の生成や絵柄の保存を行ってください。\n\n${offlineReceipt}`;
 }
 
 function applySingleZoom(side, zoom, focal = null, useSavedCenter = false) {
@@ -522,7 +614,7 @@ function setCompare(value) {
     $('right-image').src = imageUrl(item);
     $('right-image').alt = item.label;
     triggerImageTransition($('right-image'));
-    $('right-name').textContent = `${numberText(item)} ${item.label}`;
+    $('right-name').textContent = `比較 ${numberText(item)} ${item.label}`;
     if ($('focus-right-image')) {
       $('focus-right-image').src = imageUrl(item);
       $('focus-right-image').alt = item.label;
@@ -539,7 +631,58 @@ function setCompare(value) {
   if (focused) applySingleZoom('focus', scales.focus, null, true);
 }
 
+function triggerExternalTransition(url) {
+  if (typeof url !== 'string') return;
+  const trimmed = url.trim();
+  if (!trimmed || /[\s\u0000-\u001f]/.test(trimmed)) return;
+  const match = /^([a-z][a-z0-9+.-]{1,31}):\/\//i.exec(trimmed);
+  if (!match) return;
+  if (/^(http|https|file|ftp|ws|wss|javascript|data|vbscript|about|blob)$/i.test(match[1])) return;
+  const link = document.createElement('a');
+  link.href = trimmed;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  try { link.click(); } finally { link.remove(); }
+}
+
+function closeReviewTab(fallbackMessage) {
+  try { window.close(); } catch (_) {}
+  if (!window.closed) {
+    try { window.open('', '_self'); } catch (_) {}
+    try { window.close(); } catch (_) {}
+  }
+  if (fallbackMessage) {
+    setTimeout(() => showToast(fallbackMessage), 450);
+  }
+}
+
+async function waitForExternalTransition(signal) {
+  const deadline = Date.now() + 60000;
+  while (!signal.aborted && Date.now() < deadline) {
+    const remainingSec = Math.max(1, Math.min(15, Math.ceil((deadline - Date.now()) / 1000)));
+    try {
+      const st = await api(`/api/transition-status?wait=${remainingSec}`, undefined, signal);
+      if (st?.completed) return true;
+    } catch (e) {
+      if (signal.aborted || e?.name === 'AbortError') return false;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  return false;
+}
+
 function bind() {
+  const narrow = matchMedia('(max-width: 850px)');
+  const placeRating = () => {
+    const rating = $('image-rating');
+    const active = document.activeElement;
+    if (narrow.matches) $('panes').after(rating);
+    else $('image-feedback').prepend(rating);
+    if (rating.contains(active)) active.focus({preventScroll: true});
+  };
+  placeRating();
+  narrow.addEventListener('change', placeRating);
+
   $('fork-image').onclick = () => {
     $('image-style-name').value = '';
     $('image-fork-result').textContent = '';
@@ -548,7 +691,7 @@ function bind() {
   };
   $('close-fork-image').onclick = () => $('fork-image-dialog').close();
   $('save-image-style').onclick = async () => {
-    const item = review.items[current];
+    const item = items[current];
     const name = $('image-style-name').value.trim();
     if (!name) { fail(new Error('新しい絵柄の名前を入力してください。')); return; }
     $('save-image-style').disabled = true;
@@ -588,13 +731,14 @@ function bind() {
   $('prev').onclick = () => select(current - 1);
   $('next').onclick = () => select(current + 1);
 
-  document.querySelectorAll('[data-verdict]').forEach(b => {
+  verdictButtons().forEach(b => {
     b.onclick = () => setVerdict(b.dataset.verdict);
   });
 
   const onNoteInput = value => {
-    const n = String(review.items[current].number);
-    draft.ratings[n] = {...rating(review.items[current]), note: value};
+    const item = items[current];
+    const n = String(item.number);
+    draft.ratings[n] = {...rating(item), note: value};
     if ($('image-note').value !== value) $('image-note').value = value;
     if ($('focus-note') && $('focus-note').value !== value) $('focus-note').value = value;
     renderCards();
@@ -608,28 +752,6 @@ function bind() {
 
   $('overall-note').oninput = () => {
     draft.overall_note = $('overall-note').value;
-    markDirty();
-  };
-
-  $('clear-rating').onclick = () => {
-    const item = review.items[current];
-    const n = String(item.number);
-    const cur = rating(item);
-    if (cur.note && cur.note.trim()) {
-      const clearNoteToo = confirm('入力済みのメモも消去しますか？\n（「キャンセル」を選ぶとメモを残して評価ボタンのみ未評価に戻します）');
-      if (!clearNoteToo) {
-        draft.ratings[n] = {...cur, verdict: ''};
-        renderVerdicts();
-        renderCards();
-        markDirty();
-        return;
-      }
-    }
-    delete draft.ratings[n];
-    $('image-note').value = '';
-    if ($('focus-note')) $('focus-note').value = '';
-    renderVerdicts();
-    renderCards();
     markDirty();
   };
 
@@ -657,7 +779,7 @@ function bind() {
     img.onerror = () => fail(new Error('画像を読み込めませんでした。レビューの画像ファイルを確認してください。'));
     let drag = null;
     stage.onpointerdown = e => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.pointerType === 'touch' || stage.dataset.mode !== 'zoom') return;
       drag = {x: e.clientX, y: e.clientY, left: stage.scrollLeft, top: stage.scrollTop};
       isDraggingStage = true;
       stage.setPointerCapture(e.pointerId);
@@ -696,24 +818,25 @@ function bind() {
 
   const shortcutVerdicts = {'1': 'good', '2': 'neutral', '3': 'bad', '4': 'unsure'};
   document.addEventListener('keydown', e => {
-    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || $('library').open || $('fork-image-dialog').open) return;
-    if (focused) showChrome();
+    if ($('fork-image-dialog').open) return;
     if (e.key === 'Escape' && focused) { e.preventDefault(); exitFocus(); return; }
+    if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (focused) showChrome();
     if (e.key === 'ArrowLeft') { e.preventDefault(); select(current - 1); return; }
     if (e.key === 'ArrowRight') { e.preventDefault(); select(current + 1); return; }
-    if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key.toLowerCase() === 'f') {
       e.preventDefault();
       focused ? exitFocus() : enterFocus();
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && shortcutVerdicts[e.key]) {
+    if (shortcutVerdicts[e.key]) {
       e.preventDefault();
       setVerdict(shortcutVerdicts[e.key]);
       return;
     }
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === '0') {
+    if (e.key === '0' && rateable(items[current])) {
       e.preventDefault();
-      const item = review.items[current];
+      const item = items[current];
       const n = String(item.number);
       draft.ratings[n] = {...rating(item), verdict: ''};
       renderVerdicts();
@@ -726,142 +849,69 @@ function bind() {
     if (generation !== savedGeneration) { e.preventDefault(); e.returnValue = ''; }
   });
 
-  $('submit').onclick = async () => {
-    const button = $('submit');
-    button.disabled = true;
+  $('submit').onclick = submitFeedback;
+  $('copy').onclick = () => copyPrompt(receiptPrompt());
+  $('export').onclick = async e => {
+    if (generation === savedGeneration) return;
+    e.preventDefault();
     try {
-      await persist(true);
-      try {
-        const info = workspaceInfo || await api('/api/info');
-        workspaceInfo = info;
-        await navigator.clipboard.writeText(buildContinuationPrompt(info.workspace));
-      } catch (_) {}
-      if (document.fullscreenElement) {
-        try { await document.exitFullscreen(); } catch (_) {}
-      }
-      setTimeout(() => {
-        try { window.open('', '_self'); } catch (_) {}
-        try { window.close(); } catch (_) {}
-      }, 40);
-      setTimeout(() => {
-        showToast('評価を確定しました（AI セッションが自動で続行します）');
-      }, 320);
-    } catch (e) {
-      fail(e);
-    } finally {
-      button.disabled = false;
+      await persist();
+      location.assign($('export').href);
+    } catch (error) {
+      fail(error);
     }
   };
-
-  $('copy').onclick = async () => {
-    try {
-      const info = workspaceInfo || await api('/api/info');
-      workspaceInfo = info;
-      await navigator.clipboard.writeText(buildContinuationPrompt(info.workspace));
-      const copyLabel = $('copy-label') || $('copy');
-      copyLabel.textContent = 'コピーしました';
-      showToast('AI への依頼文をコピーしました');
-    } catch (e) { fail(e); }
-  };
-
-  $('add').onclick = async () => {
-    try {
-      if (!catalog.length) {
-        catalog = await api('/api/catalog');
-        const tracks = new Map();
-        for (const item of catalog) {
-          if (item.track_id && !tracks.has(item.track_id)) {
-            tracks.set(item.track_id, item.style_name || item.track_id);
-          }
-        }
-        tracks.forEach((label, id) => $('track-filter').add(new Option(label, id)));
-        if (tracks.has(review.track_id)) $('track-filter').value = review.track_id;
-      }
-      renderLibrary();
-      $('library').showModal();
-    } catch (e) { fail(e); }
-  };
-  $('close-library').onclick = () => $('library').close();
-  $('search').oninput = $('track-filter').onchange = renderLibrary;
 }
 
-function renderLibrary() {
-  const search = $('search').value.trim().toLowerCase();
-  const track = $('track-filter').value;
-  $('library-items').replaceChildren();
-  const seen = new Set();
-  const filtered = catalog.filter(item => {
-    if (seen.has(item.experiment_id)) return false;
-    seen.add(item.experiment_id);
-    const haystack = [
-      item.label,
-      item.turn_title,
-      item.concept,
-      item.style_name,
-      item.experiment_id,
-      item.batch_id,
-      item.hypothesis,
-      item.path,
-      item.track_id
-    ].filter(Boolean).join(' ').toLowerCase();
-    return (!track || item.track_id === track) && (!search || haystack.includes(search));
-  });
-
-  for (const item of filtered.slice(0, 60)) {
-    const button = document.createElement('button');
-    const img = document.createElement('img');
-    img.src = `/catalog-image?experiment=${encodeURIComponent(item.experiment_id)}&index=${item.output_index}`;
-    img.alt = item.label || item.experiment_id;
-    img.loading = 'lazy';
-    const title = document.createElement('span');
-    title.className = 'lib-title';
-    title.textContent = item.label || item.turn_title || item.experiment_id;
-    const meta = document.createElement('div');
-    meta.className = 'lib-meta';
-    const dateStr = item.created_at ? new Date(item.created_at).toLocaleDateString('ja-JP') : '';
-    const subParts = [item.concept, item.turn_title && item.turn_title !== item.label ? item.turn_title : '', dateStr].filter(Boolean);
-    meta.textContent = subParts.join(' · ');
-    const added = review.items.some(i => i.experiment_id === item.experiment_id);
-    button.disabled = added;
-    const actionLabel = document.createElement('div');
-    actionLabel.className = 'quiet';
-    actionLabel.textContent = added ? '追加済み' : '＋ 今回のレビューへ';
-    button.append(img, title, meta, actionLabel);
-    button.onclick = async () => {
-      button.disabled = true;
-      try {
-        await persist();
-        const result = await api(`/api/review/${reviewId}/add`, {experiment_id: item.experiment_id, revision: draft.revision});
-        review.items = result.items;
-        draft.revision = result.draft.revision;
-        renderCards();
-        renderCompareOptions();
-        renderLibrary();
-        showToast(`「${title.textContent}」を比較用に追加しました`);
-      } catch (e) {
-        button.disabled = false;
-        fail(e);
+async function submitFeedback() {
+  const button = $('submit');
+  button.disabled = true;
+  try {
+    if (offlineData) {
+      const payload = feedbackPayload();
+      if (!payload.overall_note.trim() && !Object.values(payload.ratings).some(r => r.verdict || r.note.trim())) {
+        throw new Error('評価かメモを一つ以上入力してください。');
       }
-    };
-    $('library-items').append(button);
-  }
-  if (!filtered.length) {
-    $('library-items').textContent = '該当する画像がありません。';
-  } else if (filtered.length > 60) {
-    const p = document.createElement('p');
-    p.className = 'quiet';
-    p.textContent = `${filtered.length}件中、新しい60件を表示しています。検索で絞り込めます。`;
-    $('library-items').append(p);
+      offlineReceipt = JSON.stringify(payload);
+      saveOfflineDraft();
+      renderReceipt();
+      $('error').hidden = true;
+      await copyPrompt(receiptPrompt());
+      $('receipt').scrollIntoView({block: 'nearest'});
+      return;
+    }
+
+    await persist(true);
+    if (!local) return;
+    const info = workspaceInfo;
+    if (info?.review_submit_url) {
+      // The desktop hook can move the browser to the background, so poll before launching it.
+      if (transitionController) transitionController.abort();
+      transitionController = new AbortController();
+      const signal = transitionController.signal;
+      const transition = waitForExternalTransition(signal);
+      try { await navigator.clipboard?.writeText(receiptPrompt()); } catch (_) {}
+      try { triggerExternalTransition(info.review_submit_url); } catch (_) {}
+      transition.then(completed => {
+        if (!signal.aborted && completed) closeReviewTab('評価を確定し、AI セッションに戻りました');
+      });
+    }
+  } catch (error) {
+    setSaveStatus('評価を確定できませんでした', 'error');
+    fail(error);
+  } finally {
+    button.disabled = false;
   }
 }
 
 async function init() {
   initTheme();
-  api('/api/info').then(info => { workspaceInfo = info; }).catch(() => {});
+  if (local) {
+    document.querySelectorAll('[data-local-only]').forEach(element => { element.hidden = false; });
+    api('/api/info').then(info => { workspaceInfo = info; }).catch(() => {});
+  }
   if (!reviewId) {
     $('landing').hidden = false;
-    $('add').hidden = $('submit').hidden = $('fullscreen').hidden = true;
-    setSaveStatus('', 'saved');
     const reviews = await api('/api/reviews');
     for (const item of reviews) {
       const a = document.createElement('a');
@@ -907,16 +957,38 @@ async function init() {
     if (!reviews.length) $('review-list').textContent = 'まだレビューがありません。AI が review create で今回見る画像をまとめます。';
     return;
   }
-  review = await api('/api/review/' + encodeURIComponent(reviewId));
+  const path = '/api/review/' + encodeURIComponent(reviewId);
+  review = offlineData ? offlineData.review : await api(path);
   draft = review.draft;
-  $('workspace').hidden = false;
   $('title').textContent = review.title;
   document.title = review.title + ' · 画像レビュー';
+  items = review.items.filter(rateable);
+  if (!items.length) {
+    items = review.items;
+    $('rail-title').textContent = '参考画像';
+  }
+  if (!items.length) throw new Error('このレビューには表示できる画像がありません。');
+  if (offlineData) {
+    offlineStorageKey = `stylefork-offline:${reviewId}:${draft.revision}`;
+    setSaveStatus('オフライン');
+    try {
+      const saved = JSON.parse(localStorage.getItem(offlineStorageKey));
+      if (saved?.draft?.revision === draft.revision) {
+        draft = saved.draft;
+        offlineReceipt = saved.receipt ?? null;
+        setSaveStatus('この端末の下書きを表示');
+      }
+    } catch (_) {}
+  } else {
+    $('export').href = accessUrl(path + '/export');
+    $('export').hidden = false;
+    setSaveStatus(review.submitted ? '前回の評価を表示' : '下書きは自動保存');
+  }
+  $('workspace').hidden = false;
+  $('prev').disabled = $('next').disabled = $('focus-prev').disabled = $('focus-next').disabled = items.length < 2;
   $('overall-note').value = draft.overall_note;
-  setSaveStatus('下書き保存済み', 'saved');
   bind();
-  renderCompareOptions();
   select(0);
   renderReceipt();
 }
-init().catch(fail);
+init().catch(fail).finally(() => { $('loading').hidden = true; });

@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -15,9 +16,80 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from .storage import ResearchLock, atomic_write_json, atomic_write_text, make_id, now_iso
+from .storage import ResearchLock, atomic_write_json, atomic_write_text, make_id, now_iso, safe_id
 
 VERDICTS = {"": "未評価", "good": "良い", "neutral": "普通", "bad": "微妙", "unsure": "判断困難"}
+
+
+def _find_agentapi() -> str | None:
+    for candidate in ("agentapi", "agentapi.bat"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    for rel in (".gemini/antigravity/bin/agentapi.bat", ".gemini/antigravity/bin/agentapi"):
+        path = Path.home() / rel
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def _continuation_message(review_id: str, revision: int) -> str:
+    return (
+        f"StyleForkの画像レビュー {review_id} の評価が確定されました（revision {revision}）。"
+        f"python .agents/stylefork.py review show --id {review_id} --feedback で提出済みフィードバックを読み取り、"
+        "分析結果と方針案を報告してください。メモ内で次回の画像生成が明示的に指示されている場合のみ生成を進め、"
+        "そうでなければ勝手に生成を開始せず指示を待ってください。"
+    )
+
+
+def _notify_agentapi_conversation(conversation_id: str, review_id: str, revision: int) -> bool:
+    exe = _find_agentapi()
+    if not exe:
+        return False
+    message = _continuation_message(review_id, revision)
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [exe, "send-message", "--title", "StyleFork レビュー確定", conversation_id, message],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+            **kwargs,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _find_codex() -> str | None:
+    desktop_cli = os.environ.get("CODEX_APP_RUNTIME_CLI_PATH")
+    if desktop_cli and Path(desktop_cli).is_absolute() and Path(desktop_cli).is_file():
+        return desktop_cli
+    return shutil.which("codex.exe" if os.name == "nt" else "codex")
+
+
+def _queue_codex_review(exe: str, thread_id: str, root: Path, review_id: str, revision: int) -> bool:
+    message = f"データワークスペースは「{root}」です。" + _continuation_message(review_id, revision)
+    kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        result = subprocess.run(
+            [exe, "queue", "--thread", thread_id, "--message", message, "--resume"],
+            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, **kwargs,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"StyleFork: Could not queue the Codex review: {exc}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        print(f"StyleFork: Could not queue the Codex review: {result.stderr.strip()}", file=sys.stderr)
+        return False
+    # A loaded desktop chat can consume the queue even if the CLI could not resume it directly.
+    return True
 
 
 class ReviewStore:
@@ -43,6 +115,22 @@ class ReviewStore:
         if not target.is_file():
             raise FileNotFoundError(path)
         return target
+
+    def _resolve_item_image(self, item: dict) -> Path:
+        candidates: list[str] = []
+        for key in ("image_path", "path"):
+            rel = item.get(key)
+            if isinstance(rel, str) and rel and rel not in candidates:
+                candidates.append(rel)
+        if not candidates:
+            raise FileNotFoundError("Missing image path")
+        last_missing: FileNotFoundError | None = None
+        for rel in candidates:
+            try:
+                return self._local_image(rel)
+            except FileNotFoundError as exc:
+                last_missing = exc
+        raise last_missing
 
     def catalog(self, track_id: str | None = None) -> list[dict]:
         from .workspace import Workspace
@@ -128,7 +216,7 @@ class ReviewStore:
             sub_path = path.parent / "feedback.json"
             submitted = self._read(sub_path) if sub_path.is_file() else None
             items = review.get("items", [])
-            candidates = [i for i in items if i.get("role") == "candidate"] or items
+            candidates = [i for i in items if i.get("role") != "reference"]
             ratings = draft.get("ratings", {})
             rated_count = sum(
                 1
@@ -168,6 +256,7 @@ class ReviewStore:
 
     def save(self, review_id: str, payload: dict, *, submit: bool = False) -> dict:
         folder = self._folder(review_id)
+        agent = None
         with ResearchLock(folder / ".lock"):
             review = self.get(review_id)
             if payload.get("revision") != review["draft"]["revision"]:
@@ -190,6 +279,12 @@ class ReviewStore:
                 raise ValueError("評価かメモを一つ以上入力してください。")
             atomic_write_json(folder / "draft.json", draft)
             if submit:
+                try:
+                    watcher = self._read(self.directory / "watcher.pid")
+                except (OSError, ValueError):
+                    watcher = None
+                if isinstance(watcher, dict) and watcher.get("review_id") == review_id:
+                    agent = watcher.get("agent")
                 feedback = {"review_id": review_id, "title": review["title"], "submitted_at": now_iso(),
                             "revision": draft["revision"], "overall_note": draft["overall_note"], "items": []}
                 for item in review["items"]:
@@ -204,10 +299,10 @@ class ReviewStore:
                 lines += ["## 全体メモ", draft["overall_note"], ""]
                 atomic_write_text(folder / "feedback.md", "\n".join(lines))
         if submit:
-            self._run_submit_hook(review_id, folder, feedback)
+            self._run_submit_hook(review_id, folder, feedback, agent=agent)
         return self.get(review_id)
 
-    def _run_submit_hook(self, review_id: str, folder: Path, feedback: dict) -> None:
+    def _run_submit_hook(self, review_id: str, folder: Path, feedback: dict, *, agent: str | None) -> None:
         from .workspace import Workspace
         hook = Workspace(self.root).data / "hooks" / "on_review_submit.py"
         if not hook.is_file():
@@ -222,6 +317,8 @@ class ReviewStore:
             "feedback_path": str(folder / "feedback.json"),
             "markdown_path": str(folder / "feedback.md"),
         }
+        if agent in ("antigravity", "codex"):
+            event["agent"] = agent
         try:
             exe = sys.executable
             if os.name == "nt":
@@ -253,7 +350,22 @@ class ReviewStore:
         timeout: float = 86400.0,
         poll_interval: float = 0.4,
         serve_port: int | None = 8767,
+        notify_conversation: str | None = None,
+        notify_codex_thread: str | None = None,
     ) -> dict:
+        codex = None
+        agent = None
+        if notify_conversation is not None and notify_codex_thread is not None:
+            raise ValueError("Choose one review continuation target")
+        if notify_conversation is not None:
+            safe_id(notify_conversation)
+            agent = "antigravity"
+        if notify_codex_thread is not None:
+            safe_id(notify_codex_thread)
+            codex = _find_codex()
+            if not codex:
+                raise ValueError("Codex CLI was not found. Run the waiter from Codex Desktop.")
+            agent = "codex"
         folder = self._folder(review_id)
         if not (folder / "review.json").is_file():
             raise FileNotFoundError(f"Review not found: {review_id}")
@@ -268,6 +380,18 @@ class ReviewStore:
         else:
             baseline_rev = 0
 
+        from .workspace import Workspace
+        has_transition_url = bool(Workspace(self.root).config().get("review_submit_url"))
+        transition_log = self.directory / "latest_ui_transition.json"
+
+        def _transition_stamp() -> tuple[int, bytes]:
+            try:
+                return (transition_log.stat().st_mtime_ns, transition_log.read_bytes())
+            except OSError:
+                return (0, b"")
+
+        pre_transition_stamp = _transition_stamp()
+
         watcher_file = self.directory / "watcher.pid"
         if watcher_file.is_file():
             try:
@@ -278,22 +402,31 @@ class ReviewStore:
             except Exception:
                 pass
         try:
-            atomic_write_json(watcher_file, {"pid": os.getpid(), "review_id": review_id, "started_at": now_iso()})
+            atomic_write_json(watcher_file, {"pid": os.getpid(), "review_id": review_id, "started_at": now_iso(), "agent": agent})
         except Exception:
             pass
 
         embedded_server = None
-        if serve_port:
-            try:
-                from .server import create_http_server
-                embedded_server = create_http_server(self.root, int(serve_port))
-                thread = threading.Thread(target=embedded_server.serve_forever, daemon=True)
-                thread.start()
-            except OSError:
-                embedded_server = None
-
+        lan_server = None
         deadline = time.monotonic() + float(timeout)
         try:
+            if serve_port:
+                from .server import create_http_server, lan_host
+                try:
+                    embedded_server = create_http_server(self.root, int(serve_port))
+                    threading.Thread(target=embedded_server.serve_forever, daemon=True).start()
+                except OSError:
+                    embedded_server = None
+                lan_file = folder / 'lan.json'
+                if lan_file.is_file():
+                    access = self._read(lan_file)
+                    host = lan_host(access['host'])
+                    try:
+                        lan_server = create_http_server(self.root, access['port'], host=host,
+                                                        lan_review=(review_id, access['key_hash']))
+                        threading.Thread(target=lan_server.serve_forever, daemon=True).start()
+                    except OSError as exc:
+                        print(f'StyleFork LAN listener unavailable on {host}:{access["port"]}: {exc}', file=sys.stderr, flush=True)
             while time.monotonic() < deadline:
                 if feedback_path.is_file():
                     try:
@@ -301,8 +434,30 @@ class ReviewStore:
                     except Exception:
                         data = None
                     if isinstance(data, dict) and int(data.get("revision", 0)) > baseline_rev:
-                        if embedded_server is not None:
-                            time.sleep(0.8)
+                        if notify_conversation:
+                            data["conversation_notified"] = _notify_agentapi_conversation(
+                                notify_conversation, review_id, int(data.get("revision", 0))
+                            )
+                        elif codex is not None:
+                            data["codex_message_queued"] = _queue_codex_review(
+                                codex, notify_codex_thread, self.root, review_id, int(data.get("revision", 0))
+                            )
+                        if embedded_server is not None or lan_server is not None:
+                            if has_transition_url and embedded_server is not None:
+                                grace_deadline = time.monotonic() + 6.0
+                                transition_detected = False
+                                while time.monotonic() < grace_deadline:
+                                    if _transition_stamp() != pre_transition_stamp:
+                                        transition_detected = True
+                                        break
+                                    time.sleep(0.06)
+                                if transition_detected:
+                                    delivered = getattr(embedded_server, "transition_delivered", None)
+                                    if delivered is not None:
+                                        delivered.wait(timeout=1.5)
+                                    time.sleep(0.15)
+                            else:
+                                time.sleep(0.8)
                         data["continuation_policy"] = (
                             "Analyze the submitted feedback and report your findings/proposals. "
                             "Do NOT start generating the next batch automatically unless the user explicitly requested "
@@ -312,12 +467,11 @@ class ReviewStore:
                 time.sleep(max(0.05, float(poll_interval)))
             raise TimeoutError(f"Timed out waiting for review submission: {review_id}")
         finally:
-            if embedded_server is not None:
-                try:
-                    embedded_server.shutdown()
-                    embedded_server.server_close()
-                except Exception:
-                    pass
+            for server in (lan_server, embedded_server):
+                if server is not None:
+                    server.transition_stop.set()
+                    server.shutdown()
+                    server.server_close()
             try:
                 if watcher_file.is_file() and self._read(watcher_file).get("pid") == os.getpid():
                     watcher_file.unlink(missing_ok=True)
@@ -332,7 +486,7 @@ class ReviewStore:
         item = next((i for i in review["items"] if i["number"] == number), None)
         if item is None:
             raise ValueError("Unknown image")
-        return self._local_image(item["image_path"])
+        return self._resolve_item_image(item)
 
     def catalog_image(self, experiment_id: str, output_index: int) -> Path:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}", experiment_id):
@@ -342,12 +496,11 @@ class ReviewStore:
                 run = self._read(run_file)
                 outputs = run.get("outputs", [])
                 if 0 <= output_index < len(outputs):
-                    out = outputs[output_index]
-                    return self._local_image(out.get("image_path") or out.get("path"))
+                    return self._resolve_item_image(outputs[output_index])
         item = next(
             (i for i in self.catalog() if i["experiment_id"] == experiment_id and i["output_index"] == output_index),
             None,
         )
         if not item:
             raise FileNotFoundError(experiment_id)
-        return self._local_image(item["image_path"])
+        return self._resolve_item_image(item)
